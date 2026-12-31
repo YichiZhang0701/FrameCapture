@@ -60,7 +60,7 @@ struct Reader {
             MFGetAttributeSize(native.Get(),MF_MT_FRAME_SIZE,&w,&h);
             MFGetAttributeRatio(native.Get(),MF_MT_FRAME_RATE,&n,&d);
             width=int(w);height=int(h);
-            if(type!=MFVideoFormat_H264 || width!=t.width || height!=t.height ||
+            if(type!=MFVideoFormat_H264 || (t.width&&(width!=t.width || height!=t.height)) ||
                w>maxEdge||h>maxEdge||!Bounds{0,0,width,height}.usable(width,height)||
                (d&&std::abs(double(n)/d-fps)>.1))fail(L"文件格式或尺寸已改变，请选择原始录像");
             ComPtr<IMFMediaType> a;
@@ -273,7 +273,7 @@ bool hasIdr(const BYTE* data,size_t n) {
 }
 }
 Result saveClip(const Take& t,ClipRange range,CutStatus& status) {
-    if(!range.valid(t.frames)||!t.path.is_absolute()||t.path.extension()!=L".mp4")fail(L"请选择有效的裁切范围");
+    if(!range.valid(t.frames)||!t.path.is_absolute()||_wcsicmp(t.path.extension().c_str(),L".mp4"))fail(L"请选择有效的裁切范围");
     if(status.cancel.load())fail(L"已取消保存");
     auto stem=t.path.stem().wstring();
     // Reserve space for "_clip_9999.mp4" even after a long F2 rename.
@@ -360,6 +360,35 @@ Result saveClip(const Take& t,ClipRange range,CutStatus& status) {
     GetLocalTime(&r.local);
     r.file=movie.finish(stem+L"_clip");
     return r;
+}
+// A CLI input may have been moved or may come from another machine. Inspect
+// the actual video stream. AAC padding can extend the container past the last
+// picture, so use the duration only as a seek hint and read the packet tail.
+Result trimFile(const fs::path& path,ClipRange range,bool region,CutStatus& status) {
+    Handle lock(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+    if(lock.h==INVALID_HANDLE_VALUE)fail(L"无法读取原录像，请检查路径和文件占用");
+    Take t{};
+    t.path=path;t.region=region;
+    {
+        DecoderRuntime runtime;
+        Media media;
+        Reader stream(t,false,false);
+        t.width=stream.width;t.height=stream.height;
+        PROPVARIANT length{};
+        check(stream.source->GetPresentationAttribute(DWORD(MF_SOURCE_READER_MEDIASOURCE),MF_PD_DURATION,&length),
+              L"无法读取视频长度");
+        const auto duration=length.vt==VT_UI8?length.uhVal.QuadPart:0;
+        PropVariantClear(&length);
+        if(!duration||duration>UINT64(frameTime(INT_MAX-1)))fail(L"无效的视频长度");
+        if(duration>2*second)stream.seek(Ticks(duration)-2*second);
+        while(stream.next()) {
+            if(status.cancel.load())fail(L"已取消保存");
+            if(stream.stamp<0||stream.stamp>frameTime(INT_MAX-1))fail(L"无效的视频帧时间");
+            t.frames=stream.frame()+1;
+        }
+    }
+    if(range.end<0)range.end=t.frames;
+    return saveClip(t,range,status);
 }
 struct StillReader::State {
     // 16 RGB previews occupy less than 32 MiB even for a 4K original. A

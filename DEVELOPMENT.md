@@ -19,6 +19,12 @@
 - `QA` 生成 `FrameCaptureQA.exe`，仅连接同目录下运行中的测试图，使用隔离的设置和录像目录。用于手工检查主界面、后台快捷键和停止保存。需要先在 checks 目录运行 `.\check.exe 120 --serve --focus`，测试窗口关闭后停止。测试版禁止录制其他窗口，麦克风关闭。为了单独检查工具栏，QA 版开放工具栏和主界面的窗口截图。正式版的捕获排除逻辑由 `--probe-overlay` 验证。
 - `All` 依次构建上述目标。对象文件和生成的着色器头保存在输出目录的 build 子目录中。重建前先关闭相应程序。
 
+## 命令行实现
+
+`native/cli.cpp` 负责解析、校验和 JSON 输出。`displays` 直接查询显示器，其余任务由主实例执行。托盘实例初始化完成后设置窗口属性，命令行进程用 `WM_COPYDATA` 传递请求和调用方工作目录。每个请求通过一次性本机命名管道接收结果。双方检查登录会话，管道拒绝远程客户端。主进程待机时没有常驻命令线程或轮询。
+
+`app.cpp` 用临时设置副本同步主界面、选区和托盘。首帧和录制结束沿用原有通知。`capture.cpp` 在录制线程中检查帧数上限，调用方退出后限制仍生效。`trim` 由独立工作线程读取 MP4 末尾的视频包确定总帧数，再调用与界面相同的 `saveClip`。两个入口共用主线程维护的录像索引。
+
 ## 录屏实现
 
 按下录制后，录制线程选择采集对象并准备声音端点，临时线程同时创建 D3D11 设备。设备就绪后，创建 Windows 捕获会话与初始化 NVENC、MP4 写入器并行进行。两条路径汇合后再启动声音和画面采集。临时线程只在启动阶段存在。录制线程负责创建、读取和释放 [WASAPI 采集接口](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nn-audioclient-iaudiocaptureclient)，两条路径遵循 [D3D11 上下文的线程约束](https://learn.microsoft.com/en-us/windows/win32/direct3d11/overviews-direct3d-11-render-multi-thread-intro)。
@@ -53,7 +59,9 @@
 
 ## 复测
 
-需要 Python 和 `av`、`numpy`、`psutil`。独立的 `bench_encoder.py` 还需要 `imageio-ffmpeg` 和 `nvidia-smi`。先构建 Check 和 UI。以下命令均从源码目录执行。测试不会打开麦克风或保存桌面画面。
+需要 Python 和 `av`、`numpy`、`psutil`。独立的 `bench_encoder.py` 还需要 `imageio-ffmpeg` 和 `nvidia-smi`。先用 `.\build.ps1 -Target All -Stage` 构建全部测试程序。以下命令均从源码目录执行。测试不会打开麦克风或保存桌面画面。
+
+`verify_cli.py` 在独立临时目录启动 QA 版与合成测试图，覆盖首帧确认、录制互斥、重复停止、客户端中断、超时保存、参数隔离及帧级裁切。运行前请退出其他 QA 实例，正式版可继续运行。
 
 ```powershell
 Push-Location .\out\checks
@@ -67,6 +75,7 @@ Push-Location .\out\checks
 .\check.exe 5 --check-monitor --region --mute
 Pop-Location
 python -B verify.py
+python -B verify_cli.py
 python -B verify_clips.py --editor
 python -B bench_startup.py --rounds 3 --idle-rounds 1 --report startup
 python -B bench_capture.py --seconds 60 --mute --report fc03_60s

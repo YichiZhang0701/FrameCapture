@@ -2,6 +2,7 @@
 #include "editor.h"
 #include "share.h"
 #include "tray.h"
+#include "cli.h"
 #include <utility>
 #ifdef FC_TEST
 #include "fixture.h"
@@ -20,6 +21,7 @@ constexpr wchar_t windowClass[]=L"FrameCapture.QA.2";
 constexpr wchar_t windowClass[]=L"FrameCapture.Main.1";
 #endif
 constexpr UINT msgShow=WM_APP+1,msgEdit=WM_APP+2,msgToggle=WM_APP+3,msgRecording=WM_APP+4;
+constexpr UINT msgTrim=WM_APP+8;
 constexpr UINT_PTR timerRecording=1,timerNotice=2,timerDisplays=3,timerTray=4;
 constexpr wchar_t badTarget[]=L"原显示器或选区不可用，请重新选择";
 
@@ -38,6 +40,8 @@ struct Window {
     View v;
     Library lib;
     std::unique_ptr<Capture> rec;
+    cli::Session control;
+    std::unique_ptr<cli::Trim> trimming;
     float scale=1;
     bool modal{},closing{},hotHeld{},scrolling{},fatal{},layingOut{};
     int wheel{};
@@ -51,22 +55,25 @@ struct Window {
     void invalidate() {if(hwnd&&!inTray) InvalidateRect(hwnd,nullptr,FALSE);}
     FloatingFrame frame;
     bool closeFrameAfterStop{},selecting{};
-    int monitorIndex()const {return lib.config.region?v.areaIndex:v.fullIndex;}
+    int monitorIndex()const {return v.current(lib).region?v.areaIndex:v.fullIndex;}
     bool haveTarget()const {
-        const auto& s=lib.config;
+        const auto& s=v.current(lib);
         int i=monitorIndex();
         if(i<0||i>=int(v.displays.size()))return false;
         auto b=v.displays[i].bounds;
         return !s.region||s.crop.usable(b.w,b.h);
     }
-    void refreshDisplays() {
-        auto& s=lib.config;
-        v.displays=connectedDisplays();
+    void mapDisplays() {
+        auto& s=v.session?*v.session:lib.config;
         v.fullIndex=findDisplay(v.displays,s.fullId);
         v.areaIndex=findDisplay(v.displays,s.areaId,s.monitor);
         if(v.fullIndex>=0 && s.fullId.empty())s.fullId=v.displays[v.fullIndex].key;
         if(v.areaIndex>=0 && s.areaId.empty() && s.crop.w)s.areaId=v.displays[v.areaIndex].key;
         invalidate();
+    }
+    void refreshDisplays() {
+        v.displays=connectedDisplays();
+        mapDisplays();
     }
     void syncFrame() {
         if(closing || selecting || editor || (inTray&&!v.busy)) {frame.hide();return;}
@@ -75,7 +82,7 @@ struct Window {
             frame.show(hwnd,d.handle,{},false,false);
             return;
         }
-        auto& s=lib.config;
+        auto& s=v.current(lib);
         if(!s.region||!haveTarget()) {
             frame.hide();return;
         }
@@ -152,9 +159,9 @@ struct Window {
         using F=FrameAction;
         if(closing||modal||selecting||editor)return;
         if(a==F::Error) {frame.hide();problem(L"悬浮框显示异常，请使用主界面控制录制");return;}
-        if(v.menu||!lib.config.region)return;
+        if(v.menu||!v.current(lib).region)return;
         if(a==F::Close&&v.busy) {
-            closeFrameAfterStop=true;
+            closeFrameAfterStop=!v.session;
             if(!v.stopping)toggle();
             return;
         }
@@ -174,7 +181,7 @@ struct Window {
         }
     }
     void askDelete(int index) {
-        if(index<0||index>=int(lib.takes.size())||v.pending.id)return;
+        if(trimming||index<0||index>=int(lib.takes.size())||v.pending.id)return;
         choose(index);
         v.pending=lib.prepareDelete(size_t(index));
         v.notice.clear();
@@ -198,7 +205,7 @@ struct Window {
     }
     void openEditor(int index) {
         if(index<0||index>=int(lib.takes.size())||editor)return;
-        if(rec){hint(L"请先停止录制再裁切");return;}
+        if(rec||trimming){hint(L"请先等待当前任务结束");return;}
         choose(index);
         mainCenter=center();
         clearHover();v.notice.clear();
@@ -277,7 +284,10 @@ struct Window {
         if(!tray.attached())return false;
         TrayStatus state=TrayStatus::Idle;
         wstring text=L"FrameCapture · 就绪";
-        if(v.stopping) {
+        if(trimming) {
+            state=TrayStatus::Saving;
+            text=L"FrameCapture · 正在保存片段";
+        } else if(v.stopping) {
             state=TrayStatus::Saving;
             text=L"FrameCapture · 保存中…";
         } else if(v.busy) {
@@ -372,7 +382,9 @@ struct Window {
         if(closing)return;
         closing=true;
         KillTimer(hwnd,timerTray);
-        if(rec) {
+        if(trimming) {
+            trimming->status.cancel=true;
+        } else if(rec) {
             // The capture completion message will publish the file and close.
             stopRecording();
         } else DestroyWindow(hwnd);
@@ -380,7 +392,7 @@ struct Window {
     wstring trayTarget()const {
         if(!haveTarget())return L"请重新选择显示器或区域";
         const auto& display=v.displays[monitorIndex()];
-        const auto& cfg=lib.config;
+        const auto& cfg=v.current(lib);
         auto bounds=cfg.region?cfg.crop:display.bounds;
         wstring mode=cfg.region?L"框选区域":L"全屏";
         return mode+L" · 显示器 "+std::to_wstring(display.number)+L"   "+dimensions(bounds.w,bounds.h);
@@ -389,7 +401,7 @@ struct Window {
         using T=TrayAction;
         if(action==T::None||closing||modal)return;
         if(action==T::Menu) {
-            const bool available=!editor&&!edit&&!v.pending.id&&!v.menu&&!frame.inDrag();
+            const bool available=!editor&&!edit&&!v.pending.id&&!v.menu&&!frame.inDrag()&&!trimming;
             action=tray.menu({trayTarget(),lib.config.shortcut.label(),
                 available&&!v.learning&&haveTarget(),!lib.takes.empty(),available,
                 !editor||!editor->isSaving()});
@@ -414,13 +426,15 @@ struct Window {
         }
     }
     void openFolder() {
-        fs::create_directories(lib.config.folder);
-        showFile(hwnd,lib.config.folder);
+        const auto folder=v.current(lib).folder;
+        fs::create_directories(folder);
+        showFile(hwnd,folder);
     }
-    void create() {
+    void create(bool background=false) {
 #ifdef FC_TEST
         lib.load(executable().parent_path()/L"qa");
         frame.inspectBar=true;
+        frame.offscreen=background;
 #else
         lib.load();
 #endif
@@ -461,10 +475,14 @@ struct Window {
         // Match only the configured key's make/break, never suppress input.
         RAWINPUTDEVICE keyboard{1,6,RIDEV_INPUTSINK,hwnd};
         if(!RegisterRawInputDevices(&keyboard,1,sizeof(keyboard)))hint(L"全局快捷键不可用，请使用录制按钮");
-        ShowWindow(hwnd,SW_SHOWNORMAL);
-        UpdateWindow(hwnd);
+        if(background)inTray=updateTray(true);
+        if(!inTray) {
+            ShowWindow(hwnd,background?SW_SHOWMINNOACTIVE:SW_SHOWNORMAL);
+            UpdateWindow(hwnd);
+        }
         syncFrame();
         if(!haveTarget())hint(badTarget);
+        SetPropW(hwnd,cli::readyProperty,HANDLE(cli::protocol));
     }
     void paint() {
         PAINTSTRUCT ps{};
@@ -498,7 +516,7 @@ struct Window {
         if(hwnd)UpdateWindow(hwnd);
     }
     Options captureOptions()const {
-        const auto& cfg=lib.config;
+        const auto& cfg=v.current(lib);
         Options o;
         o.folder=cfg.folder;
         o.monitor=v.displays[monitorIndex()].handle;
@@ -509,7 +527,7 @@ struct Window {
         return o;
     }
     void toggle() {
-        if(editor || modal || closing || frame.inDrag())return;
+        if(editor || modal || closing || trimming || frame.inDrag())return;
         if(rec) {stopRecording();return;}
         if(v.learning || edit || v.pending.id || v.menu)return;
         if(v.settings)showSettings(false);
@@ -517,13 +535,16 @@ struct Window {
         if(!haveTarget()) {
             frame.hide();problem(badTarget);return;
         }
-        auto o=captureOptions();
+        beginCapture(captureOptions());
+    }
+    void beginCapture(Options o) {
         o.onStateChange=[window=hwnd]() noexcept {PostMessageW(window,msgRecording,0,0);};
 #ifdef FC_TEST
         o.fixture=testSource();
-        o.tone=o.loopback;
+        o.tone=o.loopback||o.mic;
         o.loopback=false;
         o.mic=false;
+        o.cursor=o.clicks=false;
 #endif
         auto task=std::make_unique<Capture>();
         if(tip)SendMessageW(tip,TTM_POP,0,0);
@@ -553,10 +574,138 @@ struct Window {
         // timer updates whole seconds and covers missed or deferred messages.
         SetTimer(hwnd,timerRecording,1000,nullptr);
     }
+    cli::Response currentStatus()const {
+        using std::to_string;
+        if(!rec) {
+            if(trimming)return {0,R"({"success":true,"running":true,"state":"trimming","source":"cli"})"};
+            if(editor)return {0,R"({"success":true,"running":true,"state":"editing","source":"manual"})"};
+            return {0,R"({"success":true,"running":true,"state":"idle"})"};
+        }
+        const auto start=rec->startTime();
+        const auto state=rec->stopping()||rec->done()?"saving":start?"recording":"starting";
+        std::string json=R"({"success":true,"running":true,"state":")"+std::string(state)+"\"";
+        if(!v.session)json+=",\"source\":\"manual\"";
+        else json+=",\"source\":\"cli\",\"id\":"+cli::quote(control.id)+
+                   ",\"max_duration\":"+cli::seconds(control.limit);
+        if(haveTarget()) {
+            const auto& d=v.displays[monitorIndex()];
+            const auto& cfg=v.current(lib);
+            const auto b=cfg.region?cfg.crop:Bounds{0,0,d.bounds.w&~1,d.bounds.h&~1};
+            json+=",\"monitor\":"+to_string(d.number)+",\"x\":"+to_string(b.x)+",\"y\":"+to_string(b.y)+
+                  ",\"width\":"+to_string(b.w)+",\"height\":"+to_string(b.h);
+        }
+        auto elapsed=start?std::max<Ticks>(0,now()-start):0;
+        json+=",\"fps\":"+to_string(fps)+",\"duration\":"+cli::seconds(elapsed*fps/second)+"}";
+        return {0,std::move(json)};
+    }
+    void startCommand(const cli::Request& request,const cli::Reply& reply) {
+        refreshDisplays();
+        Settings cfg=lib.config;
+        int index=monitorIndex();
+        if(request.monitor) {
+            index=-1;
+            for(int i=0;i<int(v.displays.size());++i)
+                if(v.displays[i].number==request.monitor)index=i;
+            // --monitor alone explicitly requests the entire display.
+            cfg.region=false;
+        }
+        if(index<0)throw cli::error("INVALID_TARGET",L"找不到目标显示器，请先执行 displays",2);
+        const auto& d=v.displays[index];
+        if(request.region){cfg.region=true;cfg.crop=*request.region;}
+        if(cfg.region) {cfg.areaId=d.key;cfg.monitor=d.device;}
+        else cfg.fullId=d.key;
+        const auto b=cfg.region?cfg.crop:Bounds{0,0,d.bounds.w&~1,d.bounds.h&~1};
+        if(!b.usable(d.bounds.w,d.bounds.h)||b.w>maxEdge||b.h>maxEdge)
+            throw cli::error("INVALID_TARGET",L"录制范围无效，请检查显示器尺寸、选区及 4096 像素限制",2);
+        if(!request.folder.empty())cfg.folder=request.folder;
+        cfg.loopback=request.audio.value_or(cfg.loopback);
+        cfg.mic=request.mic.value_or(cfg.mic);
+        cfg.cursor=request.cursor.value_or(cfg.cursor);
+        cfg.clicks=request.clicks.value_or(cfg.clicks);
+        const size_t stem=std::max<size_t>(15,request.name.size());
+        if(stem>246||cfg.folder.native().size()+std::max<size_t>(54,stem+11)>=MAX_PATH)
+            throw cli::error("INVALID_ARGUMENT",L"文件名或保存目录过长，请使用较短的路径",2);
+        auto id=L"rec_"+cli::uniqueId();
+        v.session=std::make_unique<Settings>(std::move(cfg));
+        mapDisplays();
+        try {
+            auto options=captureOptions();
+            options.name=request.name;
+            options.frameLimit=request.frameLimit;
+            if(request.verb==cli::Verb::Start)control.ready=reply;
+            else control.finishing.push_back(reply);
+            control.limit=options.frameLimit;
+            control.id=std::move(id);
+            beginCapture(std::move(options));
+        } catch(...) {
+            control.ready={};control.finishing.clear();control.id.clear();
+            v.session.reset();mapDisplays();syncFrame();
+            throw;
+        }
+    }
+    void command(const cli::Request& request,const cli::Reply& reply) {
+        using cli::Verb;
+        if(request.verb==Verb::Status) {reply.send(currentStatus());return;}
+        if(request.verb==Verb::Stop) {
+            // Check the receipt first, even when another recording has begun.
+            for(const auto& [id,response]:control.recent)
+                if(request.id==id){reply.send(response);return;}
+            if(rec&&!v.session)throw cli::error("MANUAL_RECORDING",L"不能通过命令停止手动录像",3,",\"source\":\"manual\"");
+            if(!rec||control.id!=request.id)throw cli::error("UNKNOWN_ID",L"未找到匹配的录制任务",3);
+            if(control.finishing.size()>=32)throw cli::error("BUSY",L"等待保存的请求过多",3);
+            control.finishing.push_back(reply);
+            stopRecording();return;
+        }
+        if(rec)throw cli::error("ALREADY_RECORDING",L"已有录制任务",3,
+            v.session?",\"source\":\"cli\"":",\"source\":\"manual\"");
+        if(closing||fatal||modal||editor||trimming||frame.inDrag()||v.learning||edit||v.pending.id||v.menu||v.settings||
+           v.busy||v.session)
+            throw cli::error("BUSY",L"当前操作尚未完成",3);
+        if(request.verb==Verb::Start||request.verb==Verb::Record) {
+            startCommand(request,reply);return;
+        }
+        if(request.verb!=Verb::Trim)throw cli::error("INVALID_ARGUMENT",L"无效的命令",2);
+        bool region=false;
+        for(const auto& t:lib.takes)if(!_wcsicmp(t.path.c_str(),request.input.c_str())) {region=t.region;break;}
+        auto job=std::make_unique<cli::Trim>();
+        job->reply=reply;
+        job->worker=std::jthread([p=job.get(),window=hwnd,path=request.input,range=request.range,region] {
+            try {p->result=trimFile(path,range,region,p->status);}
+            catch(const Failure& e){p->result.error=e.message;}
+            catch(...){p->result.error=L"保存片段失败";}
+            PostMessageW(window,msgTrim,0,0);
+        });
+        trimming=std::move(job);
+        updateTray();
+    }
+    void finishTrim() {
+        if(!trimming)return;
+        auto job=std::move(trimming);
+        job->worker.join();
+        auto& r=job->result;
+        if(!r.file.empty()) {
+            try {
+                lib.add(r,canvas.wic.Get());
+                v.first=0;v.selected=0;clearHover();
+            } catch(...) {r.error=L"片段已保存，更新列表失败";}
+        }
+        job->reply.send(cli::saved({},r,r.error,true));
+        if(closing)DestroyWindow(hwnd);
+        else updateTray();
+    }
     void tick() {
         if(!rec)return;
         if(!rec->done()) {
+            if(rec->stopping()&&!v.stopping) {
+                v.stopping=true;
+                frame.update(true,v.elapsed);
+                updateTray();invalidate();
+            }
             auto start=rec->startTime();
+            if(start&&control.ready.pipe&&!v.stopping) {
+                control.ready.send(currentStatus());
+                control.ready={};
+            }
             int secs=start?int((now()-start)/second):-1;
             if(v.elapsed!=secs) {
                 v.elapsed=secs;
@@ -587,13 +736,20 @@ struct Window {
             try {lib.add(r,canvas.wic.Get());}
             catch(...) {error=L"录像已保存，更新列表失败";}
         }
+        const bool automated=bool(v.session);
+        if(automated) {
+            control.finish(cli::saved(control.id,r,error));
+            v.session.reset();
+            mapDisplays();
+        }
         if(!closing&&closeFrameAfterStop) {
             closeFrameAfterStop=false;
             chooseFull(monitorIndex());
         } else if(!closing)syncFrame();
         if(!error.empty()) {
             if(!r.file.empty())error+=L"。已保存可用部分";
-            problem(error);
+            if(automated) {trayIssue=error;updateTray();if(!inTray)hint(error);}
+            else problem(error);
         } else if(!closing)updateTray();
         if(closing)DestroyWindow(hwnd);
     }
@@ -623,7 +779,7 @@ struct Window {
         return DefSubclassProc(field,msg,wp,lp);
     }
     void beginEdit(int index) {
-        if(edit || index<0 || index>=int(lib.takes.size()) || v.settings || v.stopping)return;
+        if(trimming || edit || index<0 || index>=int(lib.takes.size()) || v.settings || v.stopping)return;
         choose(index);
         editIndex=index;
         auto b=v.nameBox();
@@ -848,6 +1004,11 @@ struct Window {
         }
     }
     LRESULT message(UINT msg,WPARAM wp,LPARAM lp) {
+        if(msg==WM_COPYDATA&&lp) {
+            return cli::receive(*reinterpret_cast<const COPYDATASTRUCT*>(lp),
+                [this](const auto& request,const auto& reply){command(request,reply);});
+        }
+        if(msg==msgTrim) {finishTrim();return 0;}
         if(taskbarCreated&&msg==taskbarCreated&&!closing) {
             tray.forget();
             updateTray(true);
@@ -895,7 +1056,8 @@ struct Window {
                 }
                 if(!haveTarget()) {
                     stopRecording();
-                    if(trayIssue!=badTarget)problem(badTarget);
+                    if(v.session) {trayIssue=badTarget;updateTray();}
+                    else if(trayIssue!=badTarget)problem(badTarget);
                 } else {
                     if(trayIssue==badTarget)trayIssue.clear();
                     updateTray();
@@ -992,6 +1154,7 @@ struct Window {
             else exitApp();
             return 0;
         case WM_DESTROY:
+            RemovePropW(hwnd,cli::readyProperty);
             tray.detach();
             frame.hide();
             if(editFont){DeleteObject(editFont);editFont=nullptr;}
@@ -1026,10 +1189,11 @@ struct Window {
     }
 };
 #ifndef FC_CONTROL_CHECK
-int run() {
+int run(bool background) {
     auto mutexName=wstring(L"Local\\")+windowClass;
     Handle single(CreateMutexW(nullptr,FALSE,mutexName.c_str()));
     if(single.h&&GetLastError()==ERROR_ALREADY_EXISTS) {
+        if(background)return 0;
         if(HWND other=FindWindowW(windowClass,nullptr)) {
             // The existing window can be hidden. Let its own restore handler
             // activate it after making it visible, even across processes.
@@ -1042,7 +1206,7 @@ int run() {
     }
     INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_WIN95_CLASSES};
     InitCommonControlsEx(&controls);
-    Window app;app.create();
+    Window app;app.create(background);
     MSG msg{};
     for(;;) {
         if(app.frame.inDrag()) {
@@ -1063,18 +1227,20 @@ int run() {
 #ifdef FC_CONTROL_CHECK
 #include "controls_check.h"
 #else
-int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
+int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const bool background=wcscmp(args,L"--tray")==0;
+    if(*args&&!background)return fc::cli::invoke(fc::windowClass);
     HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     int status=1;
     try {
         fc::check(hr,L"无法启动系统组件");
-        status=fc::run();
+        status=fc::run(background);
     } catch(const fc::Failure& error) {
-        MessageBoxW(nullptr,error.message.c_str(),L"FrameCapture",MB_ICONERROR);
+        if(!background)MessageBoxW(nullptr,error.message.c_str(),L"FrameCapture",MB_ICONERROR);
     } catch(...) {
-        MessageBoxW(nullptr,L"启动失败，请检查本地用户目录。",L"FrameCapture",MB_ICONERROR);
+        if(!background)MessageBoxW(nullptr,L"启动失败，请检查本地用户目录。",L"FrameCapture",MB_ICONERROR);
     }
     if(SUCCEEDED(hr))CoUninitialize();
     return status;

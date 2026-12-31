@@ -337,6 +337,12 @@ void Capture::record(const Options& o) {
             const Ticks due=next+(result.frames?cushion:0);
             clock.wait(due,stopEvent);
             if(Ticks stop=stopAt.load();stop && next>=stop && result.frames)break;
+            if(o.frameLimit && result.frames>=o.frameLimit) {
+                result.limitReached=true;
+                stop();
+                if(o.onStateChange)o.onStateChange();
+                break;
+            }
             auto lag=now()-due;
             result.maxLagMs=std::max(result.maxLagMs,int(lag/10000));
             if(lag>frameTime(1))++result.late;
@@ -377,7 +383,7 @@ void Capture::record(const Options& o) {
     encoder.finish(movie);
     try {mixer.feed(movie,zero,result.frames,result,true);}
     catch(const Failure& e) { if(result.error.empty())result.error=e.message; }
-    result.file=movie.finish(timestamp(result.local));
+    result.file=movie.finish(o.name.empty()?timestamp(result.local):o.name);
     result.thumb=encoder.thumbnail();
     result.finalizeMs=(now()-after)/10000;
 }

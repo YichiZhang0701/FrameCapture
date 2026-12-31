@@ -66,6 +66,21 @@ int checkControls(bool localDrop,bool trigger) {
     require(fs::create_directory(root),L"无法建立独立测试目录");
     Window w;
     w.lib.load(root);
+    // A manual task remains owned by the GUI even before its first frame.
+    w.rec=std::make_unique<Capture>();
+    for(auto verb:{cli::Verb::Start,cli::Verb::Record,cli::Verb::Stop,cli::Verb::Trim}) {
+        cli::Request request;
+        request.verb=verb;
+        request.id=L"unrelated";
+        bool rejected=false;
+        try {w.command(request,{});}
+        catch(const cli::Response& reply) {
+            rejected=reply.code==3&&reply.json.find("\"source\":\"manual\"")!=std::string::npos;
+        }
+        require(rejected&&!w.rec->stopping(),L"命令干扰了手动录像");
+    }
+    w.rec.reset();
+    puts("PASS: CLI cannot interrupt or replace a manual recording.");
     w.frame.offscreen=true;
     w.refreshDisplays();
     auto& cfg=w.lib.config;

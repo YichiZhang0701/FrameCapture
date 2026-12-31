@@ -8,6 +8,8 @@ int countPanelDifferences(HWND testWindow,HMONITOR monitor,Bounds crop,COLORREF 
 #endif
 struct Options {
     fs::path folder;
+    wstring name;
+    int frameLimit{}; // Zero leaves manual recording unlimited.
     HMONITOR monitor{};
     Bounds crop;  // Relative to the monitor, in physical pixels.
     bool region=false, loopback=true, mic=false, cursor=true, clicks=false;
@@ -25,7 +27,7 @@ struct Result {
     SYSTEMTIME local{};
     int width{},height{},frames{},repeats{},late{},maxLagMs{},audioGaps{},audioPackets{};
     int64_t firstFrameMs{},finalizeMs{};
-    bool region{};
+    bool region{},limitReached{};
 };
 class Capture {
     Handle stopEvent{CreateEventW(nullptr,TRUE,FALSE,nullptr)};

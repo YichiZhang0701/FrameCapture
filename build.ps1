@@ -69,13 +69,13 @@ try {
                 Invoke-Compiler fxc.exe @('/nologo','/O3','/Qstrip_debug','/Qstrip_reflect','/T','ps_5_0','/E','scrolling','/Fh',$testShader,'/Vn','g_scrolling','test_scrolling.hlsl')
             }
             $headers+=$testShader
-            $files+=@('check','displays','overlay','paint','library','overlay_probe','editor','timeline','editor_check','app','tray','select')
+            $files+=@('check','displays','overlay','paint','library','overlay_probe','editor','timeline','editor_check','app','tray','select','cli')
             $clflags+=@('/DFC_TEST=1','/DFC_CONTROL_CHECK=1')
             $exe=Join-Path $checks 'check.exe'
             $mode='/SUBSYSTEM:CONSOLE'
         }
         if($kind -in 'App','QA') {
-            $files+=@('app','tray','paint','library','select','displays','overlay','timeline','editor')
+            $files+=@('app','tray','paint','library','select','displays','overlay','timeline','editor','cli')
             $exe=Join-Path $dest 'FrameCapture.exe'
             if($Stage) { $exe=Join-Path $obj 'FrameCapture.exe' }
             if($kind -eq 'QA') {

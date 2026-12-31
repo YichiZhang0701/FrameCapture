@@ -2,13 +2,44 @@
 
 Windows 单文件录屏工具。支持多显示器全屏录制、框选区域、后台快捷键和逐帧裁切。按 **右 Alt + F12** 开始录制，再按一次保存为 60 帧 MP4。录完可以直接拖动两个手柄，去掉片头和片尾。
 
-**0.5.0 试用版** · Windows 11 x64 · SDR 桌面 · 需要支持 H.264 NVENC 的 NVIDIA 显卡及驱动
+**0.6.0 试用版** · Windows 11 x64 · SDR 桌面 · 需要支持 H.264 NVENC 的 NVIDIA 显卡及驱动
 
 ## 快速开始
 
 拿到 Windows 发行包后，解压并运行 `FrameCapture.exe`。程序使用系统媒体组件和显卡驱动，界面资源已嵌入程序。首次运行默认保存到当前用户的「视频」文件夹，点击主窗口底部路径可更改目录。
 
 如果拿到的是源码，请先安装 Visual Studio 的「使用 C++ 的桌面开发」工具和 Windows 11 SDK。打开项目目录下的 PowerShell，执行 `.\build.ps1 -Target App`，默认生成 `out\FrameCapture.exe`。详见[构建指南](DEVELOPMENT.md)。
+
+## 命令行和 AI 调用
+
+0.6 起，双击和命令行共用同一个 `FrameCapture.exe`。升级时先从托盘退出旧版。`start`、`record` 和 `trim` 会按需启动托盘实例，`displays` 和 `status` 可直接查询。命令输出一份 JSON。PowerShell 中用管道等待结果，示例中的显示器编号需按 `displays` 的返回值替换。
+
+```powershell
+$fc = '.\FrameCapture.exe'
+& $fc displays | ConvertFrom-Json
+& $fc status | ConvertFrom-Json
+
+# 录制 10 秒，返回已写完的文件
+$video = & $fc record --monitor 2 --duration 10 --name Demo --mic off | ConvertFrom-Json
+if ($video.success) {
+    & $fc trim $video.file --from 1.2 --to 8.5 | ConvertFrom-Json
+}
+
+# 手动控制时长，区域坐标相对于 2 号屏幕的左上角
+$job = & $fc start --monitor 2 --region 100 80 1280 720 --max-duration 45 | ConvertFrom-Json
+if ($job.success -and $job.state -eq 'recording') {
+    # 在此执行演示，再停止本次录制
+    & $fc stop --id $job.id | ConvertFrom-Json
+}
+```
+
+- `start` 收到首帧才返回任务 ID。`stop --id` 等待保存完成。只允许停止对应的命令行任务，手动录像受保护。同一实例记住最近 64 个任务的结果，重复停止同一 ID 可取回原结果。
+- `record --duration` 按秒指定时长，精确到最接近的 60 帧时间点。两种录制命令均默认最多 300 秒。更长的任务需同时增大 `--max-duration`。调用程序中断后，录屏仍会在时限内自动停止并保存。
+- `--monitor` 单独使用会全屏录制。`--region X Y W H` 按物理像素框选，宽高须为偶数。两者都不指定时沿用已选范围。`--output` 指定目录，`--name` 指定文件名主体。`--audio`（系统声音）、`--mic`、`--cursor`、`--clicks` 接 `on` 或 `off`。这些选项只影响当次录制。
+- `trim` 接收 FrameCapture 的 MP4。按秒用 `--from`、`--to`，按帧用 `--from-frame`、`--to-frame`。帧从 0 起算，包含起点、不含终点。只给一端时另一端取原片边界。片段与原片同目录，同名自动编号。
+- 退出码 `0` 表示成功，`1` 表示执行失败，`2` 表示参数或范围无效，`3` 表示任务冲突或 ID 不匹配，`4` 表示实例通信异常。错误返回 `error` 和 `message`。若错误中包含 `file`，请检查已保存的内容。执行 `--help` 可列出命令。
+
+将 [skills/framecapture](skills/framecapture/SKILL.md) 所在的整个 `framecapture` 目录复制到 `%USERPROFILE%\.codex\skills\` 即可供 Codex 发现。若程序不在 PATH 中，可以在该技能目录新建 `executable.local`，用一行写入 EXE 的绝对路径。
 
 ## 选择录制范围
 

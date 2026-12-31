@@ -1,0 +1,3 @@
+interface:
+  display_name: "FrameCapture"
+  short_description: "控制 Windows 录屏，按任务自动保存并逐帧裁切视频"

@@ -74,6 +74,9 @@ struct Button {
     bool is(Action a,int index=-1)const {return action==a&&i==index;}
 };
 struct View {
+    // Only the main page and recording controls reflect command-line overrides.
+    std::unique_ptr<Settings> session;
+    const Settings& current(const Library& lib)const {return session?*session:lib.config;}
     bool settings{},learning{},busy{},stopping{},editing{};
     int elapsed=-1,selected=-1,first=0,rows=5;
     int width=574,height=654;

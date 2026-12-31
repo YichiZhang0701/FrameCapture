@@ -46,6 +46,7 @@ struct Library {
     void diagnostics(const Result&) const;
 };
 wstring duration(int secs,bool hours=false);
+void validateName(const wstring& name);
 wstring dimensions(int w,int h);
 wstring when(SYSTEMTIME date);
 fs::path pickFolder(HWND window,const fs::path& current);

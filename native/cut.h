@@ -20,6 +20,7 @@ struct CutStatus {
 #endif
 };
 Result saveClip(const Take& take,ClipRange range,CutStatus& status);
+Result trimFile(const fs::path& path,ClipRange range,bool region,CutStatus& status);
 // The editor owns one interruptible decoder for the exact frame, the nearby
 // frame cache and the filmstrip. All media I/O stays off the UI thread.
 class StillReader {

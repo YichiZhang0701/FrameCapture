@@ -322,10 +322,7 @@ void Library::add(const Result& r,IWICImagingFactory* wic) {
         try { savePixels(wic,thumbnail(t.id),156,88,r.thumb.data(),true); }catch(const Failure&) {}
     }
 }
-void Library::rename(size_t index,const wstring& name) {
-    if(index>=takes.size())return;
-    auto& t=takes[index];
-    if(name==t.path.stem().wstring())return;
+void validateName(const wstring& name) {
     if(name.empty() || name.size()>251 || name.find_first_of(L"\\/:*?\"<>|")!=wstring::npos ||
         name.back()==L'.' || name.back()==L' ' || name.front()==L' ' ||
         std::any_of(name.begin(),name.end(),[](wchar_t ch){return ch<32;})) fail(L"请输入有效的文件名");
@@ -335,6 +332,12 @@ void Library::rename(size_t index,const wstring& name) {
     if(prefix==L"CON"||prefix==L"NUL"||prefix==L"PRN"||prefix==L"AUX"||
        (prefix.size()==4 && (prefix.starts_with(L"COM")||prefix.starts_with(L"LPT")) && iswdigit(prefix[3])))
         fail(L"系统保留了这个文件名，请换一个");
+}
+void Library::rename(size_t index,const wstring& name) {
+    if(index>=takes.size())return;
+    auto& t=takes[index];
+    if(name==t.path.stem().wstring())return;
+    validateName(name);
     auto to=t.path.parent_path()/(name+L".mp4");
     if(!MoveFileExW(t.path.c_str(),to.c_str(),MOVEFILE_WRITE_THROUGH)) {
         auto e=GetLastError();

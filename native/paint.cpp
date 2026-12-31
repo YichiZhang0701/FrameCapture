@@ -292,7 +292,7 @@ void View::draw(Canvas& c,const Library& lib) {
 }
 void View::mainPage(Canvas& c,const Library& lib) {
     using A=Action;
-    auto& cfg=lib.config;
+    auto& cfg=current(lib);
     c.sprite({23,19,28,28},{0,0,112,112});
     c.text(L"FrameCapture",{60,16,222,34},16.5f,ink,700,0,true);
     auto winButton=[&](float x,A a,Glyph icon,float size,const wchar_t* hint) {
